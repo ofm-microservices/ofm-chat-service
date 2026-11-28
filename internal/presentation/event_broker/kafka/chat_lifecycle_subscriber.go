@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"chat-service/config"
 	app "chat-service/internal/application"
@@ -33,6 +34,9 @@ func NewChatLifecycleSubscriber(broker app.EventBroker, svc app.Service, cfg con
 }
 
 func (s *chatLifecycleSubscriber) Subscribe(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, 2)
 	for _, subscription := range []struct {
 		topic   string
 		handler app.MessageHandler
@@ -41,12 +45,16 @@ func (s *chatLifecycleSubscriber) Subscribe(ctx context.Context) error {
 			topic   string
 			handler app.MessageHandler
 		}) {
-			if err := s.broker.Subscribe(ctx, subscription.topic, subscription.handler); err != nil && ctx.Err() == nil {
-				s.log.Error("chat lifecycle Kafka consumer stopped", logging.String("topic", subscription.topic), logging.Err(err))
-			}
+			errs <- s.broker.Subscribe(runCtx, subscription.topic, subscription.handler)
 		}(subscription)
 	}
-	return nil
+	for range 2 {
+		err := <-errs
+		if err != nil && ctx.Err() == nil {
+			return fmt.Errorf("chat lifecycle subscription stopped: %w", err)
+		}
+	}
+	return ctx.Err()
 }
 func (s *chatLifecycleSubscriber) handleCreate(ctx context.Context, _ string, p []byte) error {
 	var c app.CreateChatCommand
