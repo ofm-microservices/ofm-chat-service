@@ -26,6 +26,7 @@ type broker struct {
 	group, deadLetter string
 	mu                sync.Mutex
 	readers           []*kafka.Reader
+	retryWorkers      resilience.KafkaRetryQueueWorkers
 }
 
 // NewBroker constructs the Kafka broker used by chat-service.
@@ -56,12 +57,8 @@ func (b *broker) Subscribe(ctx context.Context, subject string, handler eb.Messa
 	if strings.HasPrefix(subject, "migration.recovery.commands.") {
 		group = "chat-service-recovery"
 	}
-	go func() {
-		if err := (resilience.KafkaRetryQueueConfig{Brokers: b.brokers, Group: group, MaxAttempts: resilience.DefaultRetryPolicy.MaxAttempts}).Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("chat Kafka retry worker stopped: %v", err)
-		}
-	}()
-	r := kafka.NewReader(kafka.ReaderConfig{Brokers: b.brokers, Topic: subject, GroupID: group, MinBytes: 1, MaxBytes: 10e6, MaxWait: 50 * time.Millisecond})
+	b.retryWorkers.Start(ctx, resilience.KafkaRetryQueueConfig{Brokers: b.brokers, Group: group, MaxAttempts: resilience.DefaultRetryPolicy.MaxAttempts}, func(err error) { log.Printf("chat Kafka retry worker stopped: %v", err) })
+	r := kafka.NewReader(kafkaprop.ConsumerReaderConfig(kafka.ReaderConfig{Brokers: b.brokers, Topic: subject, GroupID: group, MinBytes: 1, MaxBytes: 10e6, MaxWait: 50 * time.Millisecond}))
 	b.mu.Lock()
 	b.readers = append(b.readers, r)
 	b.mu.Unlock()
