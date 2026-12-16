@@ -258,13 +258,15 @@ var _ = Describe("Service", func() {
 
 	It("stores mixed messages and fans them out to both chat participants", func() {
 		broker := &brokerFake{}
-		files := &fileClientFake{
-			getFileURLsFn: func(ctx context.Context, fileIDs []string) (map[string]string, error) {
-				return map[string]string{
-					"file-1": "http://files.local/file-1",
-					"file-2": "http://files.local/file-2",
-				}, nil
-			},
+		files := &fileClientFake{}
+		files.getFileURLsFn = func(ctx context.Context, fileIDs []string) (map[string]string, error) {
+			if len(files.getFileURLCalls) > 1 {
+				return nil, context.DeadlineExceeded
+			}
+			return map[string]string{
+				"file-1": "http://files.local/file-1",
+				"file-2": "http://files.local/file-2",
+			}, nil
 		}
 		msgs := &messageRepoFake{}
 		svc := newTestService(
@@ -292,6 +294,8 @@ var _ = Describe("Service", func() {
 		Expect(msgs.createParams[0].Attachments).To(HaveLen(2))
 		Expect(msgs.createParams[0].Attachments[0].SortOrder).To(Equal(int32(1)))
 		Expect(msgs.createParams[0].Attachments[1].SortOrder).To(Equal(int32(2)))
+		Expect(files.getFileURLCalls).To(HaveLen(1))
+		Expect(res.Attachments[0].URL).To(Equal("http://files.local/file-1"))
 		Expect(broker.publishes).To(HaveLen(2))
 
 		var first RealtimeEnvelope

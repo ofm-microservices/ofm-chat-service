@@ -26,6 +26,7 @@ type broker struct {
 	group, deadLetter string
 	mu                sync.Mutex
 	readers           []*kafka.Reader
+	retryWorkers      resilience.KafkaRetryQueueWorkers
 }
 
 // NewBroker constructs the Kafka broker used by chat-service.
@@ -56,12 +57,8 @@ func (b *broker) Subscribe(ctx context.Context, subject string, handler eb.Messa
 	if strings.HasPrefix(subject, "migration.recovery.commands.") {
 		group = "chat-service-recovery"
 	}
-	go func() {
-		if err := (resilience.KafkaRetryQueueConfig{Brokers: b.brokers, Group: group, MaxAttempts: resilience.DefaultRetryPolicy.MaxAttempts}).Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("chat Kafka retry worker stopped: %v", err)
-		}
-	}()
-	r := kafka.NewReader(kafka.ReaderConfig{Brokers: b.brokers, Topic: subject, GroupID: group, MinBytes: 1, MaxBytes: 10e6, MaxWait: 50 * time.Millisecond})
+	b.retryWorkers.Start(ctx, resilience.KafkaRetryQueueConfig{Brokers: b.brokers, Group: group, MaxAttempts: resilience.DefaultRetryPolicy.MaxAttempts}, func(err error) { log.Printf("chat Kafka retry worker stopped: %v", err) })
+	r := kafka.NewReader(kafkaprop.ConsumerReaderConfig(kafka.ReaderConfig{Brokers: b.brokers, Topic: subject, GroupID: group, MinBytes: 1, MaxBytes: 10e6, MaxWait: 50 * time.Millisecond}))
 	b.mu.Lock()
 	b.readers = append(b.readers, r)
 	b.mu.Unlock()
@@ -74,7 +71,15 @@ func (b *broker) Subscribe(ctx context.Context, subject string, handler eb.Messa
 		attempts := retryAttempt(msg.Headers)
 		payload, _, unwrapErr := commonevents.Unwrap(msg.Value)
 		if unwrapErr != nil {
-			return b.deadLetterMessage(ctx, subject, msg, attempts, unwrapErr)
+			if err := resilience.CommitAfterDeadLetter(ctx,
+				func(commitCtx context.Context) error {
+					return b.deadLetterMessage(commitCtx, subject, msg, attempts, unwrapErr)
+				},
+				func(commitCtx context.Context) error { return r.CommitMessages(commitCtx, msg) },
+			); err != nil {
+				return err
+			}
+			continue
 		}
 		transportkafka.Consumed(subject, msg.Partition, msg.Offset, attempts, payload)
 		if strings.HasPrefix(subject, "migration.recovery.commands.") {
@@ -92,7 +97,15 @@ func (b *broker) Subscribe(ctx context.Context, subject string, handler eb.Messa
 				}
 				continue
 			}
-			return b.deadLetterMessage(ctx, subject, msg, attempts, err)
+			if err := resilience.CommitAfterDeadLetter(ctx,
+				func(commitCtx context.Context) error {
+					return b.deadLetterMessage(commitCtx, subject, msg, attempts, err)
+				},
+				func(commitCtx context.Context) error { return r.CommitMessages(commitCtx, msg) },
+			); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := r.CommitMessages(ctx, msg); err != nil {
 			return err

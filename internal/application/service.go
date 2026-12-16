@@ -178,7 +178,7 @@ func (s *service) CreateMessage(ctx context.Context, cmd CreateMessageCommand) (
 	}
 
 	text := strings.TrimSpace(cmd.Text)
-	attachments, err := s.loadAttachments(ctx, cmd.AttachmentIDs)
+	attachments, attachmentURLs, err := s.loadAttachments(ctx, cmd.AttachmentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func (s *service) CreateMessage(ctx context.Context, cmd CreateMessageCommand) (
 		return nil, err
 	}
 
-	view, err := s.toMessageView(ctx, *msg)
+	view, err := s.toMessageView(ctx, *msg, attachmentURLs)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +265,7 @@ func (s *service) EditMessage(ctx context.Context, cmd EditMessageCommand) (*Mes
 		return nil, err
 	}
 
-	view, err := s.toMessageView(ctx, *updated)
+	view, err := s.toMessageView(ctx, *updated, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +298,7 @@ func (s *service) DeleteMessage(ctx context.Context, cmd DeleteMessageCommand) (
 		return nil, err
 	}
 
-	view, err := s.toMessageView(ctx, *deleted)
+	view, err := s.toMessageView(ctx, *deleted, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -390,25 +390,25 @@ func ensureWritableParticipant(chat *domain.Chat, userID string) error {
 	return nil
 }
 
-func (s *service) loadAttachments(ctx context.Context, fileIDs []string) ([]domain.Attachment, error) {
+func (s *service) loadAttachments(ctx context.Context, fileIDs []string) ([]domain.Attachment, map[string]string, error) {
 	if len(fileIDs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	files, err := s.files.GetFileURLs(ctx, fileIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	attachments := make([]domain.Attachment, 0, len(fileIDs))
 	for idx, fileID := range fileIDs {
 		if _, ok := files[fileID]; !ok {
-			return nil, domain.ErrInvalidMessage
+			return nil, nil, domain.ErrInvalidMessage
 		}
 		attachments = append(attachments, domain.Attachment{
 			FileID:    fileID,
 			SortOrder: int32(idx + 1),
 		})
 	}
-	return attachments, nil
+	return attachments, files, nil
 }
 
 func (s *service) toMessageViews(ctx context.Context, msgs []domain.Message) ([]MessageView, error) {
@@ -417,7 +417,7 @@ func (s *service) toMessageViews(ctx context.Context, msgs []domain.Message) ([]
 	}
 	views := make([]MessageView, 0, len(msgs))
 	for _, msg := range msgs {
-		view, err := s.toMessageView(ctx, msg)
+		view, err := s.toMessageView(ctx, msg, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -426,7 +426,7 @@ func (s *service) toMessageViews(ctx context.Context, msgs []domain.Message) ([]
 	return views, nil
 }
 
-func (s *service) toMessageView(ctx context.Context, msg domain.Message) (*MessageView, error) {
+func (s *service) toMessageView(ctx context.Context, msg domain.Message, fileURLs map[string]string) (*MessageView, error) {
 	text := ""
 	if msg.HasText && !msg.Deleted && strings.TrimSpace(msg.Ciphertext) != "" {
 		plain, err := s.cipher.Decrypt(msg.Ciphertext)
@@ -442,9 +442,13 @@ func (s *service) toMessageView(ctx context.Context, msg domain.Message) (*Messa
 		for _, a := range msg.Attachments {
 			fileIDs = append(fileIDs, a.FileID)
 		}
-		urls, err := s.files.GetFileURLs(ctx, fileIDs)
-		if err != nil {
-			return nil, err
+		urls := fileURLs
+		if urls == nil {
+			var err error
+			urls, err = s.files.GetFileURLs(ctx, fileIDs)
+			if err != nil {
+				return nil, err
+			}
 		}
 		for _, a := range msg.Attachments {
 			attachments = append(attachments, AttachmentView{

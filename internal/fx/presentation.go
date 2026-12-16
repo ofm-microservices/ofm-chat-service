@@ -74,8 +74,17 @@ func InvokeSubscribeChatLifecycle(lc fx.Lifecycle, sub events.ChatLifecycleSubsc
 			runCtx, runCancel := context.WithCancel(context.Background())
 			cancel = runCancel
 			go func() {
-				if err := sub.Subscribe(runCtx); err != nil && runCtx.Err() == nil {
-					lg.Error("subscribe chat lifecycle failed", logging.Err(err))
+				for runCtx.Err() == nil {
+					if err := sub.Subscribe(runCtx); err != nil && runCtx.Err() == nil {
+						lg.Error("subscribe chat lifecycle failed; retrying", logging.Err(err))
+						timer := time.NewTimer(time.Second)
+						select {
+						case <-runCtx.Done():
+							timer.Stop()
+							return
+						case <-timer.C:
+						}
+					}
 				}
 			}()
 			return nil
