@@ -13,6 +13,8 @@ type Config struct {
 	File    FileServiceConfig `envPrefix:"FILE_SERVICE_"`
 	NATS    NATSConfig        `envPrefix:"NATS_"`
 	Kafka   KafkaConfig       `envPrefix:"KAFKA_"`
+	// Tracing controls OTLP trace export and sampling for chat-service.
+	Tracing TracingConfig
 }
 
 // Load parses the service config from environment variables.
